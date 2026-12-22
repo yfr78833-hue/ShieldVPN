@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#0D101B</color>
+    <color name="surface_card">#171C2E</color>
+    <color name="surface_input">#111524</color>
+    <color name="accent_primary">#6C4BF4</color>
+    <color name="accent_secondary">#D92D7A</color>
+    <color name="status_connected">#10B981</color>
+    <color name="status_connecting">#F59E0B</color>
+    <color name="status_disconnected">#334155</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+</resources>
