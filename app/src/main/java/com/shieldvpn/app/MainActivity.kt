@@ -46,9 +46,10 @@ class MainActivity : AppCompatActivity() {
         try {
             val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (content.isNotBlank()) {
+                val label = if (XrayLinkParser.isXrayConfig(content)) "Xray يدوي" else "ملف مستورد (.conf)"
                 saveSelectedServer(
                     config = content,
-                    name = "ملف مستورد (.conf)",
+                    name = label,
                     flag = "📄",
                     badge = "MANUAL",
                     pingText = "إعداد يدوي للمحترفين"
@@ -92,6 +93,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isValidConfig(raw: String): Boolean {
+        return raw.contains("[Interface]", ignoreCase = true) || XrayLinkParser.isXrayConfig(raw)
+    }
+
     private fun openServerPicker() {
         ServerPickerBottomSheet(ServerRepository.SERVERS_JSON_URL) { server ->
             val pingLabel = if (server.pingMs >= 0) "${server.pingMs} ms" else "جاهز للاتصال"
@@ -102,16 +107,16 @@ class MainActivity : AppCompatActivity() {
                 badge = if (server.isVip) "VIP 👑" else "FREE",
                 pingText = pingLabel
             )
-            if (!server.config.contains("[Interface]", ignoreCase = true)) {
-                showToast("تم اختيار ${server.name} — ضع إعدادات WireGuard الحقيقية في GitHub للاتصال.")
+            if (!isValidConfig(server.config)) {
+                showToast("تم اختيار ${server.name} — ضع رابط vless/vmess أو ملف WireGuard في GitHub.")
             }
         }.show(supportFragmentManager, "server_picker")
     }
 
     private fun showAdvancedMenu() {
         val options = arrayOf(
-            "استيراد ملف .conf من الجهاز",
-            "لصق إعدادات WireGuard يدوياً",
+            "استيراد ملف إعدادات من الجهاز",
+            "لصق رابط (VLESS / VMess / Trojan) أو WireGuard",
             "مسح الإعدادات المحفوظة"
         )
         AlertDialog.Builder(this)
@@ -132,21 +137,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun showManualPasteDialog() {
         val input = EditText(this).apply {
-            hint = "[Interface]\nPrivateKey = ..."
+            hint = "vless://... أو vmess://... أو [Interface]"
             setText(prefs.getString("wg_config", ""))
-            minLines = 5
+            minLines = 4
         }
         AlertDialog.Builder(this)
-            .setTitle("لصق إعدادات WireGuard")
+            .setTitle("إدخال رابط أو إعدادات يدوياً")
             .setView(input)
             .setPositiveButton("حفظ") { _, _ ->
                 val text = input.text.toString().trim()
                 if (text.isNotEmpty()) {
+                    val isXray = XrayLinkParser.isXrayConfig(text)
                     saveSelectedServer(
                         config = text,
-                        name = "إعداد يدوي مخصص",
+                        name = if (isXray) "سيرفر Xray يدوي" else "إعداد WireGuard يدوي",
                         flag = "🛠️",
-                        badge = "MANUAL",
+                        badge = if (isXray) "XRAY" else "WG",
                         pingText = "تم الإدخال يدوياً"
                     )
                     showToast("تم حفظ الإعدادات.")
@@ -177,13 +183,13 @@ class MainActivity : AppCompatActivity() {
         binding.tvSelectedFlag.text = prefs.getString("srv_flag", "🌐")
         binding.tvSelectedName.text = prefs.getString("srv_name", "اضغط لاختيار السيرفر")
         binding.tvSelectedBadge.text = prefs.getString("srv_badge", "AUTO")
-        binding.tvSelectedPing.text = prefs.getString("srv_ping", "مجاني و VIP من السحابة")
+        binding.tvSelectedPing.text = prefs.getString("srv_ping", "WireGuard + Xray من السحابة")
     }
 
     private fun requestPermissionAndConnect() {
         val rawConfig = prefs.getString("wg_config", "").orEmpty().trim()
-        if (rawConfig.isEmpty() || !rawConfig.contains("[Interface]", ignoreCase = true)) {
-            showToast("اختر سيرفراً جاهزاً أو استورد ملف .conf من ⚙️ أولاً.")
+        if (!isValidConfig(rawConfig)) {
+            showToast("اختر سيرفراً جاهزاً أو الصق رابط vless/vmess من ⚙️ أولاً.")
             openServerPicker()
             return
         }
@@ -254,9 +260,9 @@ class MainActivity : AppCompatActivity() {
                 val s = elapsedSec % 60
                 binding.tvTimer.text = String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
 
-                val stats = withContext(Dispatchers.IO) { VpnManager.getStatistics(this@MainActivity) }
-                binding.tvRx.text = formatBytes(stats?.totalRx() ?: 0L)
-                binding.tvTx.text = formatBytes(stats?.totalTx() ?: 0L)
+                val (rx, tx) = withContext(Dispatchers.IO) { VpnManager.getTrafficStats(this@MainActivity) }
+                binding.tvRx.text = formatBytes(rx)
+                binding.tvTx.text = formatBytes(tx)
                 delay(1000L)
             }
         }
