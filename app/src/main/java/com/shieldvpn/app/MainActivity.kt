@@ -2,6 +2,7 @@ package com.shieldvpn.app
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Color
 import android.net.VpnService
 import android.os.Bundle
 import android.widget.EditText
@@ -9,8 +10,6 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
 import androidx.lifecycle.lifecycleScope
 import com.shieldvpn.app.databinding.ActivityMainBinding
 import com.wireguard.android.backend.Tunnel
@@ -27,6 +26,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private var statsJob: Job? = null
     private var isBusy = false
+    private var prevRxBytes = 0L
+    private var prevTxBytes = 0L
 
     private val prefs by lazy {
         getSharedPreferences("shield_vpn_prefs", Context.MODE_PRIVATE)
@@ -46,13 +47,13 @@ class MainActivity : AppCompatActivity() {
         try {
             val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (content.isNotBlank()) {
-                val label = if (XrayLinkParser.isXrayConfig(content)) "Xray يدوي" else "ملف مستورد (.conf)"
+                val isXray = XrayLinkParser.isXrayConfig(content)
                 saveSelectedServer(
                     config = content,
-                    name = label,
+                    name = if (isXray) "ملف Xray مستورد" else "ملف WireGuard (.conf)",
                     flag = "📄",
-                    badge = "MANUAL",
-                    pingText = "إعداد يدوي للمحترفين"
+                    badge = if (isXray) "XRAY • MANUAL" else "WIREGUARD • MANUAL",
+                    pingText = "-- ms"
                 )
                 showToast("تم استيراد الإعدادات بنجاح.")
             }
@@ -82,9 +83,17 @@ class MainActivity : AppCompatActivity() {
             openServerPicker()
         }
 
-        binding.btnAdvanced.setOnClickListener {
-            showAdvancedMenu()
+        binding.btnMenu.setOnClickListener {
+            if (VpnManager.state.value == Tunnel.State.UP) {
+                showToast("اقطع الاتصال أولاً لتغيير السيرفر.")
+            } else {
+                openServerPicker()
+            }
         }
+
+        binding.cardModeSelector.setOnClickListener { showManualPasteDialog() }
+        binding.btnQuickCustom.setOnClickListener { showManualPasteDialog() }
+        binding.btnAdvanced.setOnClickListener { showAdvancedMenu() }
 
         lifecycleScope.launch {
             VpnManager.state.collect { state ->
@@ -99,12 +108,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun openServerPicker() {
         ServerPickerBottomSheet(ServerRepository.SERVERS_JSON_URL) { server ->
-            val pingLabel = if (server.pingMs >= 0) "${server.pingMs} ms" else "جاهز للاتصال"
+            val pingLabel = if (server.pingMs >= 0) "${server.pingMs} ms" else "-- ms"
+            val tag = if (server.isVip) "VIP 👑" else "FREE"
+            val engine = if (XrayLinkParser.isXrayConfig(server.config)) "XRAY" else "WIREGUARD"
             saveSelectedServer(
                 config = server.config,
                 name = server.name,
                 flag = server.flag,
-                badge = if (server.isVip) "VIP 👑" else "FREE",
+                badge = "$tag • $engine",
                 pingText = pingLabel
             )
             if (!isValidConfig(server.config)) {
@@ -115,17 +126,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAdvancedMenu() {
         val options = arrayOf(
+            "اختيار سيرفر من القائمة",
             "استيراد ملف إعدادات من الجهاز",
             "لصق رابط (VLESS / VMess / Trojan) أو WireGuard",
             "مسح الإعدادات المحفوظة"
         )
         AlertDialog.Builder(this)
-            .setTitle("إعدادات المحترفين")
+            .setTitle("خيارات ShieldVPN")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> importConfigLauncher.launch(arrayOf("*/*"))
-                    1 -> showManualPasteDialog()
-                    2 -> {
+                    0 -> openServerPicker()
+                    1 -> importConfigLauncher.launch(arrayOf("*/*"))
+                    2 -> showManualPasteDialog()
+                    3 -> {
                         prefs.edit().clear().apply()
                         renderSelectedServerCard()
                         showToast("تم مسح الإعدادات.")
@@ -142,7 +155,7 @@ class MainActivity : AppCompatActivity() {
             minLines = 4
         }
         AlertDialog.Builder(this)
-            .setTitle("إدخال رابط أو إعدادات يدوياً")
+            .setTitle("إعداد مخصص (Custom)")
             .setView(input)
             .setPositiveButton("حفظ") { _, _ ->
                 val text = input.text.toString().trim()
@@ -150,12 +163,12 @@ class MainActivity : AppCompatActivity() {
                     val isXray = XrayLinkParser.isXrayConfig(text)
                     saveSelectedServer(
                         config = text,
-                        name = if (isXray) "سيرفر Xray يدوي" else "إعداد WireGuard يدوي",
+                        name = if (isXray) "سيرفر Xray مخصص" else "إعداد WireGuard مخصص",
                         flag = "🛠️",
-                        badge = if (isXray) "XRAY" else "WG",
-                        pingText = "تم الإدخال يدوياً"
+                        badge = if (isXray) "CUSTOM • XRAY" else "CUSTOM • WG",
+                        pingText = "-- ms"
                     )
-                    showToast("تم حفظ الإعدادات.")
+                    showToast("تم حفظ الإعداد المخصص.")
                 }
             }
             .setNegativeButton("إلغاء", null)
@@ -180,16 +193,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderSelectedServerCard() {
+        val raw = prefs.getString("wg_config", "").orEmpty().trim()
+        val isXray = XrayLinkParser.isXrayConfig(raw)
         binding.tvSelectedFlag.text = prefs.getString("srv_flag", "🌐")
         binding.tvSelectedName.text = prefs.getString("srv_name", "اضغط لاختيار السيرفر")
-        binding.tvSelectedBadge.text = prefs.getString("srv_badge", "AUTO")
-        binding.tvSelectedPing.text = prefs.getString("srv_ping", "WireGuard + Xray من السحابة")
+        binding.tvSelectedBadge.text = prefs.getString("srv_badge", "Cloud Servers (Free / VIP)")
+        val ping = prefs.getString("srv_ping", "-- ms")
+        binding.tvInfoBar.text = "Ping: $ping   |   Duration: 00:00:00"
+        binding.tvModeBadge.text = when {
+            raw.isEmpty() -> "READY"
+            isXray -> "XRAY TUNNEL"
+            else -> "WIREGUARD"
+        }
+        binding.tvEngineName.text = if (isXray) "المحرك النشط: Xray Core" else "المحرك النشط: WireGuard"
     }
 
     private fun requestPermissionAndConnect() {
         val rawConfig = prefs.getString("wg_config", "").orEmpty().trim()
         if (!isValidConfig(rawConfig)) {
-            showToast("اختر سيرفراً جاهزاً أو الصق رابط vless/vmess من ⚙️ أولاً.")
+            showToast("اختر سيرفراً جاهزاً أو الصق رابطاً في Custom أولاً.")
             openServerPicker()
             return
         }
@@ -200,10 +222,10 @@ class MainActivity : AppCompatActivity() {
     private fun startTunnel() {
         val rawConfig = prefs.getString("wg_config", "").orEmpty().trim()
         isBusy = true
-        binding.tvStatus.text = "جاري الاتصال..."
-        binding.tvStatus.setTextColor(ContextCompat.getColor(this, R.color.status_connecting))
-        binding.tvConnectLabel.text = "انتظر"
-        setButtonTint(R.color.status_connecting)
+        binding.tvStatus.text = "Connecting..."
+        binding.tvStatus.setTextColor(Color.parseColor("#F59E0B"))
+        binding.tvConnectLabel.text = "Wait..."
+        binding.btnConnect.setBackgroundResource(R.drawable.bg_xu_ring_connecting)
 
         lifecycleScope.launch {
             try {
@@ -232,21 +254,29 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateUiState(state: Tunnel.State) {
         if (state == Tunnel.State.UP) {
-            binding.tvStatus.text = "متصل ومشفّر"
-            binding.tvStatus.setTextColor(ContextCompat.getColor(this, R.color.status_connected))
-            binding.tvConnectLabel.text = "قطع الاتصال"
-            setButtonTint(R.color.status_connected)
+            binding.tvStatus.text = "Connected"
+            binding.tvStatus.setTextColor(Color.parseColor("#00E676"))
+            binding.tvConnectLabel.text = "Stop"
+            binding.btnConnect.setBackgroundResource(R.drawable.bg_xu_ring_active)
+            prevRxBytes = 0L
+            prevTxBytes = 0L
             startStatsLoop()
         } else {
             statsJob?.cancel()
             statsJob = null
-            binding.tvStatus.text = "غير متصل"
-            binding.tvStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-            binding.tvConnectLabel.text = "اتصال"
+            prevRxBytes = 0L
+            prevTxBytes = 0L
+            binding.speedGraphView.clear()
+            binding.tvSpeedRate.text = "0 B/s"
+            binding.tvStatus.text = "Disconnected"
+            binding.tvStatus.setTextColor(Color.parseColor("#94A3B8"))
+            binding.tvConnectLabel.text = "Start"
             binding.tvTimer.text = "00:00:00"
-            binding.tvRx.text = "0 B"
-            binding.tvTx.text = "0 B"
-            setButtonTint(R.color.status_disconnected)
+            binding.tvRx.text = "0 B ⬇"
+            binding.tvTx.text = "⬆ 0 B"
+            val ping = prefs.getString("srv_ping", "-- ms")
+            binding.tvInfoBar.text = "Ping: $ping   |   Duration: 00:00:00"
+            binding.btnConnect.setBackgroundResource(R.drawable.bg_xu_ring_idle)
         }
     }
 
@@ -258,11 +288,21 @@ class MainActivity : AppCompatActivity() {
                 val h = elapsedSec / 3600
                 val m = (elapsedSec % 3600) / 60
                 val s = elapsedSec % 60
-                binding.tvTimer.text = String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+                val timeStr = String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+                binding.tvTimer.text = timeStr
+                val ping = prefs.getString("srv_ping", "-- ms")
+                binding.tvInfoBar.text = "Ping: $ping   |   Duration: $timeStr"
 
                 val (rx, tx) = withContext(Dispatchers.IO) { VpnManager.getTrafficStats(this@MainActivity) }
-                binding.tvRx.text = formatBytes(rx)
-                binding.tvTx.text = formatBytes(tx)
+                val rxSpeed = (rx - prevRxBytes).coerceAtLeast(0L)
+                val txSpeed = (tx - prevTxBytes).coerceAtLeast(0L)
+                prevRxBytes = rx
+                prevTxBytes = tx
+
+                binding.speedGraphView.addSample(rxSpeed, txSpeed)
+                binding.tvSpeedRate.text = "${formatBytes(rxSpeed)}/s"
+                binding.tvRx.text = "${formatBytes(rx)} ⬇"
+                binding.tvTx.text = "⬆ ${formatBytes(tx)}"
                 delay(1000L)
             }
         }
@@ -275,13 +315,6 @@ class MainActivity : AppCompatActivity() {
         val mb = kb / 1024.0
         if (mb < 1024) return String.format(Locale.US, "%.2f MB", mb)
         return String.format(Locale.US, "%.2f GB", mb / 1024.0)
-    }
-
-    private fun setButtonTint(colorRes: Int) {
-        ViewCompat.setBackgroundTintList(
-            binding.btnConnect,
-            ContextCompat.getColorStateList(this, colorRes)
-        )
     }
 
     private fun showToast(msg: String) {
